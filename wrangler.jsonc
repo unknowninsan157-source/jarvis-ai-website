@@ -7,6 +7,9 @@
     "directory": "./",
     "binding": "ASSETS"
   },
+  "services": [
+    { "binding": "API", "service": "jarvis-api" }
+  ],
   "d1_databases": [
     {
       "binding": "DB",

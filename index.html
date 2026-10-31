@@ -123,6 +123,17 @@
   .fo-list { list-style:none; text-transform:none; }
   .fo-list li { color:#cdeef5; font-size:13px; padding:6px 0; padding-left:16px; position:relative; }
   .fo-list li::before { content:'›'; color:#00e5ff; position:absolute; left:0; }
+  .plans { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:12px; }
+  .plan { border:1px solid #00e5ff55; border-radius:14px; padding:12px 8px; text-align:center; background:#0e1418; cursor:pointer; }
+  .plan.on { border-color:#00e5ff; box-shadow:0 0 16px rgba(0,229,255,0.5); background:#081f26; }
+  .plan .pn { color:#7fdfff; font-size:12px; letter-spacing:1px; }
+  .plan .pp { color:#fff; font-size:22px; font-weight:700; margin:4px 0; }
+  .plan .pd { color:#cdeef5; font-size:10px; line-height:1.4; }
+  .gmail-input { width:100%; padding:13px; border-radius:12px; border:1px solid #00e5ff55; background:#0e1418; color:#e6faff; margin-bottom:12px; text-transform:none; font-size:14px; }
+  .paid-panel { display:none; margin-top:14px; padding:14px; border-radius:12px; background:#0e1418; border:1px solid #00e5ff55; text-align:center; }
+  .paid-panel .paid-text { font-size:13px; color:#cdeef5; line-height:1.6; text-transform:none; }
+  .paid-panel .paid-mail { color:#fff; font-weight:700; word-break:break-all; text-transform:none; }
+  .paid-panel button { width:100%; margin-top:12px; padding:14px; border-radius:20px; border:none; background:linear-gradient(90deg,#00e5ff,#0090ff); color:#001318; font-weight:700; font-size:15px; cursor:pointer; }
 </style>
 </head>
 <body>
@@ -144,8 +155,20 @@
 </div>
 
 <div class="buy-wrap">
-  <button class="buy-btn" id="buyBtn" onclick="handleBuyClick()">BUY NOW - LOADING...</button>
-  <div class="price-line" id="priceLine">DETECTING YOUR REGION...</div>
+  <div class="plans" id="plans">
+    <div class="plan" data-plan="daily" onclick="selectPlan('daily')"><div class="pn">DAILY</div><div class="pp">&#8377;99</div><div class="pd">1 DAY<br>10 VIDEO CREDITS</div></div>
+    <div class="plan on" data-plan="monthly" onclick="selectPlan('monthly')"><div class="pn">MONTHLY</div><div class="pp">&#8377;199</div><div class="pd">30 DAYS<br>30 VIDEO CREDITS</div></div>
+    <div class="plan" data-plan="yearly" onclick="selectPlan('yearly')"><div class="pn">YEARLY</div><div class="pp">&#8377;1899</div><div class="pd">365 DAYS<br>30 VIDEO CREDITS / MONTH</div></div>
+    <div class="plan" data-plan="lifetime" onclick="selectPlan('lifetime')"><div class="pn">LIFETIME</div><div class="pp">&#8377;9999</div><div class="pd">10 YEARS<br>35 VIDEO CREDITS / MONTH</div></div>
+  </div>
+  <input type="email" id="gmailInput" class="gmail-input" placeholder="YOUR GMAIL (USE THE SAME IN THE APP)" autocomplete="email">
+  <button class="buy-btn" id="buyBtn" onclick="handleBuyClick()">BUY NOW</button>
+  <div class="price-line" id="priceLine">NON-REFUNDABLE DIGITAL PRODUCT</div>
+  <div class="paid-panel" id="paidPanel">
+    <div class="paid-text">PAYMENT RECEIVED. INSTALL THE APP, TAP CONTINUE WITH GOOGLE AND LOGIN WITH<br><span class="paid-mail" id="paidMail"></span><br>YOUR PLAN ACTIVATES AUTOMATICALLY WITHIN 1 MINUTE.</div>
+    <button onclick="downloadApk()">DOWNLOAD APP</button>
+  </div>
+  <a class="tutorial-link" href="#" onclick="showPanel();return false;">ALREADY PAID EARLIER WITH PHONE? GET YOUR ACCESS KEY</a>
 </div>
 
 <div class="vpn-warning" id="vpnWarning">
@@ -387,46 +410,55 @@ function updateDownloadsCount(){
 }
 window.addEventListener('load', updateDownloadsCount);
 
+let selectedPlan = 'monthly';
+const PLAN_PRICE = { daily: '\u20B999', monthly: '\u20B9199', yearly: '\u20B91899', lifetime: '\u20B99999' };
+
+function selectPlan(p){
+  selectedPlan = p;
+  const cards = document.querySelectorAll('.plan');
+  for (let i = 0; i < cards.length; i++) {
+    cards[i].classList.toggle('on', cards[i].getAttribute('data-plan') === p);
+  }
+  const b = document.getElementById('buyBtn');
+  if (!b.dataset.locked) b.textContent = 'BUY ' + p.toUpperCase() + ' - ' + PLAN_PRICE[p];
+}
+
 async function detectRegion(){
   try{
     const res = await fetch('/api/detect-region');
     const data = await res.json();
-
     if(data.isVPN){
       document.getElementById('vpnWarning').style.display = 'block';
-      document.getElementById('buyBtn').disabled = true;
-      document.getElementById('buyBtn').textContent = "BUY NOW DISABLED";
-      document.getElementById('priceLine').textContent = "";
+      const b = document.getElementById('buyBtn');
+      b.disabled = true;
+      b.dataset.locked = '1';
+      b.textContent = "BUY NOW DISABLED";
       return;
     }
-
-    currentPriceDisplay = data.display;
-    if(data.currency === 'INR'){
-      currentOldPriceDisplay = "₹1999";
-    } else if(data.amount >= 2900){
-      currentOldPriceDisplay = "$59";
-    } else {
-      currentOldPriceDisplay = "$24";
-    }
-
-    document.getElementById('buyBtn').textContent = "BUY NOW - " + currentPriceDisplay;
-    document.getElementById('priceLine').innerHTML = '<span class="old-price">' + currentOldPriceDisplay + '</span> LIMITED TIME OFFER';
-  } catch(err){
-    document.getElementById('buyBtn').textContent = "BUY NOW - ₹999";
-    document.getElementById('priceLine').innerHTML = '<span class="old-price">₹1999</span> LIMITED TIME OFFER';
-  }
+  } catch(err){}
+  selectPlan(selectedPlan);
 }
 
+window.addEventListener('load', function(){ selectPlan('monthly'); });
 window.addEventListener('load', detectRegion);
 
 async function handleBuyClick(){
   const buyBtn = document.getElementById('buyBtn');
+  const gmail = document.getElementById('gmailInput').value.trim().toLowerCase();
+  if(!/^[^@\s]+@[^@\s]+\.[^@\s]{2,}$/.test(gmail)){
+    alert('Please enter the Gmail you will use to login in the app.');
+    return;
+  }
   const originalText = buyBtn.textContent;
   buyBtn.disabled = true;
   buyBtn.textContent = "PLEASE WAIT...";
 
   try {
-    const res = await fetch('/api/create-order', { method: 'POST' });
+    const res = await fetch('/api/create-order', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ plan: selectedPlan, gmail: gmail })
+    });
     const data = await res.json();
 
     buyBtn.disabled = false;
@@ -435,12 +467,13 @@ async function handleBuyClick(){
     if(data.status === 'vpn_detected'){
       document.getElementById('vpnWarning').style.display = 'block';
       buyBtn.disabled = true;
+      buyBtn.dataset.locked = '1';
       buyBtn.textContent = "BUY NOW DISABLED";
       return;
     }
 
     if(data.status !== 'ok'){
-      alert('Unable to start payment right now. Please try again in a moment.');
+      alert(data.message || 'Unable to start payment right now. Please try again in a moment.');
       return;
     }
 
@@ -449,24 +482,43 @@ async function handleBuyClick(){
       amount: data.amount,
       currency: data.currency,
       name: "JARVIS 5.30",
-      description: "JARVIS AI Voice Assistant App",
+      description: "JARVIS AI " + String(data.plan).toUpperCase() + " PLAN (NON-REFUNDABLE)",
       order_id: data.orderId,
-      handler: function(response){
-        // Payment success confirmation, panel already visible below
-      },
+      prefill: { email: data.gmail },
+      notes: { gmail: data.gmail, plan: data.plan },
+      handler: function(response){ showPaid(data.gmail); },
       theme: { color: "#00e5ff" }
     };
     const rzp = new Razorpay(options);
     rzp.open();
 
-    resetPanel();
-    showPanel();
-    if(buyTimer) clearTimeout(buyTimer);
-    buyTimer = setTimeout(hidePanel, BUY_WINDOW_MS);
-
   } catch(err){
     buyBtn.disabled = false;
     buyBtn.textContent = originalText;
+    alert('Network error. Please try again.');
+  }
+}
+
+function showPaid(gmail){
+  document.getElementById('paidMail').textContent = gmail;
+  const p = document.getElementById('paidPanel');
+  p.style.display = 'block';
+  p.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+async function downloadApk(){
+  try{
+    const r = await fetch('/api/apk');
+    const d = await r.json();
+    if(d.url){
+      const link = document.createElement('a');
+      link.href = d.url;
+      link.download = "jarvis-app.apk";
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    }
+  } catch(err){
     alert('Network error. Please try again.');
   }
 }
