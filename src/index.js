@@ -1,32 +1,28 @@
-const DURATION_MS = 10 * 60 * 1000;
-
 const PLANS = {
-  daily: { amount: 9900, display: "\u20B999" },
-  monthly: { amount: 19900, display: "\u20B9199" },
-  yearly: { amount: 189900, display: "\u20B91899" },
-  lifetime: { amount: 999900, display: "\u20B99999" },
+  daily: { amount: 9900 },
+  monthly: { amount: 19900 },
+  yearly: { amount: 189900 },
+  lifetime: { amount: 999900 },
 };
 
-const VALID_PRICES = [
-  { currency: "INR", amount: 99900 },
-  { currency: "USD", amount: 2900 },
-  { currency: "USD", amount: 1200 },
-];
+const mem = new Map();
+function hit(key, max, winMs) {
+  const now = Date.now();
+  const e = mem.get(key);
+  if (!e || e.r < now) {
+    if (mem.size > 3000) mem.clear();
+    mem.set(key, { n: 1, r: now + winMs });
+    return true;
+  }
+  e.n += 1;
+  return e.n <= max;
+}
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
     headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
   });
-}
-
-function getCountry(request) {
-  const c = request.cf && request.cf.country;
-  if (c && /^[A-Za-z]{2}$/.test(c)) {
-    const code = c.toUpperCase();
-    if (code !== "XX" && code !== "T1") return code;
-  }
-  return null;
 }
 
 function getIP(request) {
@@ -36,16 +32,12 @@ function getIP(request) {
 async function checkVPN(ip, apiKey) {
   if (!ip || !apiKey) return false;
   try {
-    const res = await fetch(`https://proxycheck.io/v2/${ip}?key=${apiKey}&vpn=1`);
+    const res = await fetch("https://proxycheck.io/v2/" + ip + "?key=" + apiKey + "&vpn=1");
     const data = await res.json();
     return !!(data[ip] && data[ip].proxy === "yes");
-  } catch {
+  } catch (e) {
     return false;
   }
-}
-
-function isValidPayment(currency, amount) {
-  return VALID_PRICES.some((p) => p.currency === currency && amount >= p.amount);
 }
 
 function validEmail(e) {
@@ -53,18 +45,14 @@ function validEmail(e) {
 }
 
 async function detectRegion(request, env) {
-  try {
-    const country = getCountry(request);
-    const isVPN = await checkVPN(getIP(request), env.PROXYCHECK_API_KEY);
-    return json({ status: "ok", country, isVPN, plans: PLANS });
-  } catch {
-    return json({ status: "ok", country: "IN", isVPN: false, plans: PLANS });
-  }
+  const isVPN = await checkVPN(getIP(request), env.PROXYCHECK_API_KEY);
+  return json({ status: "ok", isVPN: isVPN });
 }
 
 async function createOrder(request, env) {
   const body = await request.json().catch(() => ({}));
-  const plan = PLANS[String(body.plan || "")];
+  const planKey = String(body.plan || "");
+  const plan = PLANS[planKey];
   const gmail = String(body.gmail || "").trim().toLowerCase();
 
   if (!plan) {
@@ -85,25 +73,18 @@ async function createOrder(request, env) {
   const auth = btoa(env.RAZORPAY_KEY_ID + ":" + env.RAZORPAY_KEY_SECRET);
   const orderRes = await fetch("https://api.razorpay.com/v1/orders", {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: "Basic " + auth,
-    },
+    headers: { "Content-Type": "application/json", Authorization: "Basic " + auth },
     body: JSON.stringify({
       amount: plan.amount,
       currency: "INR",
       payment_capture: 1,
-      notes: { gmail: gmail, plan: String(body.plan), src: "web" },
+      notes: { gmail: gmail, plan: planKey, src: "web" },
     }),
   });
 
   const order = await orderRes.json();
-
   if (!orderRes.ok) {
-    return json(
-      { status: "error", message: order.error ? order.error.description : "Order creation failed" },
-      500
-    );
+    return json({ status: "error", message: "Unable to start payment. Please try again." }, 500);
   }
 
   return json({
@@ -113,128 +94,89 @@ async function createOrder(request, env) {
     amount: order.amount,
     currency: order.currency,
     gmail: gmail,
-    plan: String(body.plan),
+    plan: planKey,
   });
 }
 
-async function hmacHex(secret, body) {
-  const enc = new TextEncoder();
-  const key = await crypto.subtle.importKey(
-    "raw",
-    enc.encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"]
-  );
-  const sig = await crypto.subtle.sign("HMAC", key, enc.encode(body));
-  return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
+function blockedPath(path) {
+  if (/(^|\/)\./.test(path)) return true;
+  if (/^\/(src|functions|node_modules|api-old)(\/|$)/i.test(path)) return true;
+  if (/\/(wrangler\.jsonc?|package(-lock)?\.json|vercel\.json|readme\.md)$/i.test(path)) return true;
+  if (/\.(map|env|bak|orig|log)$/i.test(path)) return true;
+  return false;
 }
 
-async function verifySignature(secret, body, signature) {
-  if (!signature || !secret) return false;
-  return (await hmacHex(secret, body)) === signature;
+function randNonce() {
+  const a = new Uint8Array(12);
+  crypto.getRandomValues(a);
+  return Array.from(a).map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-async function webhook(request, env) {
-  const bodyText = await request.text();
-  const valid = await verifySignature(
-    env.RAZORPAY_WEBHOOK_SECRET,
-    bodyText,
-    request.headers.get("x-razorpay-signature")
-  );
-
-  if (!valid) {
-    return json({ status: "error", message: "Invalid signature" }, 400);
+function secure(res, nonce) {
+  const h = new Headers(res.headers);
+  h.set("Strict-Transport-Security", "max-age=63072000; includeSubDomains");
+  h.set("X-Content-Type-Options", "nosniff");
+  h.set("X-Frame-Options", "DENY");
+  h.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  h.set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), usb=(), interest-cohort=()");
+  h.set("X-XSS-Protection", "1; mode=block");
+  h.set("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
+  if (nonce) {
+    h.set(
+      "Content-Security-Policy",
+      "default-src 'self'; script-src 'self' 'nonce-" + nonce + "' https://checkout.razorpay.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://img.youtube.com https://*.razorpay.com; media-src 'self'; frame-src https://api.razorpay.com https://checkout.razorpay.com; connect-src 'self' https://lumberjack.razorpay.com https://api.razorpay.com https://checkout.razorpay.com; form-action 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'"
+    );
+  } else if (!h.get("Content-Security-Policy")) {
+    h.set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
   }
-
-  const body = JSON.parse(bodyText);
-
-  if (body.event === "payment.captured" || body.event === "payment_link.paid") {
-    const p = body.payload && body.payload.payment && body.payload.payment.entity;
-    const hasGmail = !!(p && p.notes && p.notes.gmail);
-    if (p && p.contact && !hasGmail && isValidPayment(p.currency, p.amount)) {
-      const phone = String(p.contact).replace(/[^0-9]/g, "").slice(-10);
-      await env.DB.prepare(
-        "INSERT OR REPLACE INTO payments (phone, paid_at, amount, currency, claimed) VALUES (?1, ?2, ?3, ?4, 0)"
-      )
-        .bind(phone, Date.now(), p.amount, p.currency)
-        .run();
-    }
-  }
-
-  return json({ status: "ok" });
-}
-
-async function mintKey(env, amount, currency, phone, demo) {
-  try {
-    const body = JSON.stringify({ amount: amount, currency: currency, phone: phone, demo: !!demo });
-    const hex = await hmacHex(env.INTERNAL_SECRET, body);
-    const res = await env.API.fetch("https://api.internal/internal/mint", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-internal-sig": hex },
-      body: body,
-    });
-    const j = await res.json();
-    return j && j.ok ? j.key : null;
-  } catch (e) {
-    return null;
-  }
-}
-
-async function getKey(request, env) {
-  const body = await request.json().catch(() => ({}));
-  const input = String(body.phone || "").trim();
-
-  if (!input) {
-    return json({ status: "error", message: "Phone number required" }, 400);
-  }
-
-  if (env.TEST_BYPASS_CODE && input === env.TEST_BYPASS_CODE) {
-    const demoKey = await mintKey(env, 0, "INR", "test", true);
-    if (!demoKey) return json({ status: "error", message: "Key server unreachable" }, 502);
-    return json({ status: "ok", accessKey: demoKey, downloadUrl: env.APK_DOWNLOAD_URL });
-  }
-
-  const phone = input.replace(/[^0-9]/g, "").slice(-10);
-
-  const row = await env.DB.prepare("SELECT paid_at, claimed, amount, currency FROM payments WHERE phone = ?1")
-    .bind(phone)
-    .first();
-
-  if (!row) return json({ status: "not_found" });
-  if (row.claimed === 1) return json({ status: "claimed" });
-  if (Date.now() - row.paid_at > DURATION_MS) return json({ status: "expired" });
-
-  const upd = await env.DB.prepare("UPDATE payments SET claimed = 1 WHERE phone = ?1 AND claimed = 0")
-    .bind(phone)
-    .run();
-
-  if (!upd.meta || upd.meta.changes !== 1) {
-    return json({ status: "claimed" });
-  }
-
-  const paidKey = await mintKey(env, row.amount, row.currency, phone, false);
-  if (!paidKey) {
-    await env.DB.prepare("UPDATE payments SET claimed = 0 WHERE phone = ?1").bind(phone).run();
-    return json({ status: "error", message: "Key server busy. Please try again in a minute." }, 502);
-  }
-  return json({ status: "ok", accessKey: paidKey, downloadUrl: env.APK_DOWNLOAD_URL });
+  return h;
 }
 
 export default {
   async fetch(request, env) {
-    const path = new URL(request.url).pathname;
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const ip = getIP(request);
 
     try {
-      if (path === "/api/detect-region" && request.method === "GET") return await detectRegion(request, env);
-      if (path === "/api/create-order" && request.method === "POST") return await createOrder(request, env);
-      if (path === "/api/get-key" && request.method === "POST") return await getKey(request, env);
-      if (path === "/api/apk" && request.method === "GET") return json({ status: "ok", url: env.APK_DOWNLOAD_URL || "" });
-      if (path === "/api/webhook" && request.method === "POST") return await webhook(request, env);
-    } catch (err) {
-      return json({ status: "error", message: "Something went wrong. Please try again." }, 500);
-    }
+      if (blockedPath(path)) {
+        return new Response("Not found", { status: 404, headers: secure(new Response(null), null) });
+      }
 
-    return env.ASSETS.fetch(request);
+      if (path.indexOf("/api/") === 0) {
+        if (!hit("a:" + ip, 40, 60000)) {
+          return new Response(JSON.stringify({ status: "error", message: "Too many requests. Please wait a minute." }), {
+            status: 429,
+            headers: secure(new Response(null, { headers: { "Content-Type": "application/json", "Retry-After": "60" } }), null),
+          });
+        }
+        let res = null;
+        if (path === "/api/detect-region" && request.method === "GET") res = await detectRegion(request, env);
+        else if (path === "/api/create-order" && request.method === "POST") {
+          if (!hit("o:" + ip, 8, 60000)) res = json({ status: "error", message: "Too many attempts. Please wait a minute." }, 429);
+          else res = await createOrder(request, env);
+        } else if (path === "/api/apk" && request.method === "GET") res = json({ status: "ok", url: env.APK_DOWNLOAD_URL || "" });
+        else res = json({ status: "error", message: "Not found" }, 404);
+        return new Response(res.body, { status: res.status, headers: secure(res, null) });
+      }
+
+      const asset = await env.ASSETS.fetch(request);
+      const ct = asset.headers.get("content-type") || "";
+      if (ct.indexOf("text/html") === 0) {
+        const nonce = randNonce();
+        let t = await asset.text();
+        t = t.replace(/<script/g, '<script nonce="' + nonce + '"');
+        const h = secure(asset, nonce);
+        h.set("Cache-Control", "no-cache");
+        h.delete("Content-Length");
+        return new Response(t, { status: asset.status, headers: h });
+      }
+      return new Response(asset.body, { status: asset.status, headers: secure(asset, null) });
+    } catch (err) {
+      return new Response(JSON.stringify({ status: "error", message: "Something went wrong. Please try again." }), {
+        status: 500,
+        headers: secure(new Response(null, { headers: { "Content-Type": "application/json" } }), null),
+      });
+    }
   },
 };

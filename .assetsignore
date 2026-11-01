@@ -1,4 +1,6 @@
 .assetsignore
+.git
+.github
 wrangler.jsonc
 src
 api
