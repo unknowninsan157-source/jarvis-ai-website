@@ -132,6 +132,41 @@ function secure(res, nonce) {
   return h;
 }
 
+
+async function apkHmac(secret, msg) {
+  const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sg = await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(msg));
+  return Array.from(new Uint8Array(sg)).map(function (b) { return b.toString(16).padStart(2, "0"); }).join("");
+}
+function sameStr(a, b) {
+  if (a.length !== b.length) return false;
+  let r = 0;
+  for (let i = 0; i < a.length; i++) r |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return r === 0;
+}
+async function apkToken(request, env, ip) {
+  if (!env.RAZORPAY_KEY_SECRET || !env.RAZORPAY_KEY_ID) return json({ status: "error", message: "Not available" }, 503);
+  let b;
+  try { b = await request.json(); } catch (e) { return json({ status: "error", message: "Bad request" }, 400); }
+  const oid = String(b.order_id || ""), pid = String(b.payment_id || ""), sig = String(b.signature || "").toLowerCase();
+  if (!/^order_[A-Za-z0-9]+$/.test(oid) || !/^pay_[A-Za-z0-9]+$/.test(pid) || !/^[a-f0-9]{64}$/.test(sig)) return json({ status: "error", message: "Bad request" }, 400);
+  const exp = await apkHmac(env.RAZORPAY_KEY_SECRET, oid + "|" + pid);
+  if (!sameStr(exp, sig)) return json({ status: "error", message: "Payment not verified" }, 403);
+  const r = await fetch("https://api.razorpay.com/v1/payments/" + pid, { headers: { Authorization: "Basic " + btoa(env.RAZORPAY_KEY_ID + ":" + env.RAZORPAY_KEY_SECRET) } });
+  const p = await r.json().catch(function () { return {}; });
+  if (!r.ok || p.order_id !== oid || (p.status !== "captured" && p.status !== "authorized") || Date.now() / 1000 - (p.created_at || 0) > 86400) return json({ status: "error", message: "Payment not verified" }, 403);
+  const t = String(Date.now() + 600000);
+  const mac = await apkHmac(env.RAZORPAY_KEY_SECRET, "apk|" + t + "|" + ip);
+  return json({ status: "ok", url: "/api/apk/f?t=" + t + "&m=" + mac });
+}
+async function apkFile(url, env, ip) {
+  const t = url.searchParams.get("t") || "", m = url.searchParams.get("m") || "";
+  if (!/^\d{13}$/.test(t) || Number(t) < Date.now() || !env.RAZORPAY_KEY_SECRET || !env.APK_DOWNLOAD_URL) return json({ status: "error", message: "Link expired" }, 403);
+  const exp = await apkHmac(env.RAZORPAY_KEY_SECRET, "apk|" + t + "|" + ip);
+  if (!sameStr(exp, m)) return json({ status: "error", message: "Link expired" }, 403);
+  return new Response(null, { status: 302, headers: { Location: env.APK_DOWNLOAD_URL, "Cache-Control": "no-store" } });
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -155,7 +190,8 @@ export default {
         else if (path === "/api/create-order" && request.method === "POST") {
           if (!hit("o:" + ip, 8, 60000)) res = json({ status: "error", message: "Too many attempts. Please wait a minute." }, 429);
           else res = await createOrder(request, env);
-        } else if (path === "/api/apk" && request.method === "GET") res = json({ status: "ok", url: env.APK_DOWNLOAD_URL || "" });
+        } else if (path === "/api/apk" && request.method === "POST") res = await apkToken(request, env, ip);
+    else if (path === "/api/apk/f" && request.method === "GET") res = await apkFile(url, env, ip);
         else res = json({ status: "error", message: "Not found" }, 404);
         return new Response(res.body, { status: res.status, headers: secure(res, null) });
       }

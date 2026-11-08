@@ -432,7 +432,7 @@
   }
 
   function downloadApk() {
-    fetch('/api/apk').then(function (r) { return r.json(); }).then(function (d) {
+    fetch('/api/apk', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ order_id: (window.__pay || {}).razorpay_order_id, payment_id: (window.__pay || {}).razorpay_payment_id, signature: (window.__pay || {}).razorpay_signature }) }).then(function (r) { return r.json(); }).then(function (d) {
       if (d && d.url) {
         var a = document.createElement('a');
         a.href = d.url;
@@ -479,7 +479,7 @@
         order_id: d.orderId,
         prefill: { email: d.gmail },
         notes: { gmail: d.gmail, plan: d.plan },
-        handler: function () { showModal(d.gmail); },
+        handler: function (resp) { window.__pay = resp; showModal(d.gmail); },
         theme: { color: '#00e5ff' }
       });
       rzp.open();
