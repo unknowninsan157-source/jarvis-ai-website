@@ -70,6 +70,28 @@ async function createOrder(request, env) {
     });
   }
 
+  if (planKey !== "lifetime") {
+    try {
+      const cyc = { daily: ["daily", 3650], monthly: ["monthly", 120], yearly: ["yearly", 10] }[planKey];
+      const hdr = { "Content-Type": "application/json", Authorization: "Basic " + btoa(env.RAZORPAY_KEY_ID + ":" + env.RAZORPAY_KEY_SECRET) };
+      let pid = "";
+      const lr = await fetch("https://api.razorpay.com/v1/plans?count=100", { headers: hdr });
+      const lj = await lr.json().catch(function () { return {}; });
+      (lj.items || []).forEach(function (it) {
+        if (!pid && it.period === cyc[0] && it.interval === 1 && it.item && it.item.amount === plan.amount && String(it.item.name).indexOf("JARVIS") === 0) pid = it.id;
+      });
+      if (!pid) {
+        const cr = await fetch("https://api.razorpay.com/v1/plans", { method: "POST", headers: hdr, body: JSON.stringify({ period: cyc[0], interval: 1, item: { name: "JARVIS " + planKey.toUpperCase(), amount: plan.amount, currency: "INR" } }) });
+        const cj = await cr.json().catch(function () { return {}; });
+        if (cr.ok && cj.id) pid = cj.id;
+      }
+      if (pid) {
+        const sr = await fetch("https://api.razorpay.com/v1/subscriptions", { method: "POST", headers: hdr, body: JSON.stringify({ plan_id: pid, total_count: cyc[1], quantity: 1, customer_notify: 1, notes: { gmail: gmail, plan: planKey, src: "web" } }) });
+        const sj = await sr.json().catch(function () { return {}; });
+        if (sr.ok && sj.id) return json({ status: "ok", auto: true, subId: sj.id, keyId: env.RAZORPAY_KEY_ID, amount: plan.amount, currency: "INR", gmail: gmail, plan: planKey });
+      }
+    } catch (e) {}
+  }
   const auth = btoa(env.RAZORPAY_KEY_ID + ":" + env.RAZORPAY_KEY_SECRET);
   const orderRes = await fetch("https://api.razorpay.com/v1/orders", {
     method: "POST",
@@ -148,13 +170,14 @@ async function apkToken(request, env, ip) {
   if (!env.RAZORPAY_KEY_SECRET || !env.RAZORPAY_KEY_ID) return json({ status: "error", message: "Not available" }, 503);
   let b;
   try { b = await request.json(); } catch (e) { return json({ status: "error", message: "Bad request" }, 400); }
-  const oid = String(b.order_id || ""), pid = String(b.payment_id || ""), sig = String(b.signature || "").toLowerCase();
-  if (!/^order_[A-Za-z0-9]+$/.test(oid) || !/^pay_[A-Za-z0-9]+$/.test(pid) || !/^[a-f0-9]{64}$/.test(sig)) return json({ status: "error", message: "Bad request" }, 400);
-  const exp = await apkHmac(env.RAZORPAY_KEY_SECRET, oid + "|" + pid);
+  const oid = String(b.order_id || ""), pid = String(b.payment_id || ""), sig = String(b.signature || "").toLowerCase(), sid = String(b.subscription_id || "");
+  const isSub = /^sub_[A-Za-z0-9]+$/.test(sid);
+  if ((!/^order_[A-Za-z0-9]+$/.test(oid) && !isSub) || !/^pay_[A-Za-z0-9]+$/.test(pid) || !/^[a-f0-9]{64}$/.test(sig)) return json({ status: "error", message: "Bad request" }, 400);
+  const exp = await apkHmac(env.RAZORPAY_KEY_SECRET, isSub ? pid + "|" + sid : oid + "|" + pid);
   if (!sameStr(exp, sig)) return json({ status: "error", message: "Payment not verified" }, 403);
   const r = await fetch("https://api.razorpay.com/v1/payments/" + pid, { headers: { Authorization: "Basic " + btoa(env.RAZORPAY_KEY_ID + ":" + env.RAZORPAY_KEY_SECRET) } });
   const p = await r.json().catch(function () { return {}; });
-  if (!r.ok || p.order_id !== oid || (p.status !== "captured" && p.status !== "authorized") || Date.now() / 1000 - (p.created_at || 0) > 86400) return json({ status: "error", message: "Payment not verified" }, 403);
+  if (!r.ok || (!isSub && p.order_id !== oid) || (p.status !== "captured" && p.status !== "authorized") || Date.now() / 1000 - (p.created_at || 0) > 86400) return json({ status: "error", message: "Payment not verified" }, 403);
   const t = String(Date.now() + 600000);
   const mac = await apkHmac(env.RAZORPAY_KEY_SECRET, "apk|" + t + "|" + ip);
   return json({ status: "ok", url: "/api/apk/f?t=" + t + "&m=" + mac });

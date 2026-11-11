@@ -432,7 +432,7 @@
   }
 
   function downloadApk() {
-    fetch('/api/apk', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ order_id: (window.__pay || {}).razorpay_order_id, payment_id: (window.__pay || {}).razorpay_payment_id, signature: (window.__pay || {}).razorpay_signature }) }).then(function (r) { return r.json(); }).then(function (d) {
+    fetch('/api/apk', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ order_id: (window.__pay || {}).razorpay_order_id, subscription_id: (window.__pay || {}).razorpay_subscription_id, payment_id: (window.__pay || {}).razorpay_payment_id, signature: (window.__pay || {}).razorpay_signature }) }).then(function (r) { return r.json(); }).then(function (d) {
       if (d && d.url) {
         var a = document.createElement('a');
         a.href = d.url;
@@ -472,11 +472,12 @@
       if (d.status !== 'ok') { alert(d.message || 'Unable to start payment. Please try again.'); return; }
       var rzp = new Razorpay({
         key: d.keyId,
-        amount: d.amount,
-        currency: d.currency,
+        amount: d.auto ? undefined : d.amount,
+        currency: d.auto ? undefined : d.currency,
         name: 'JARVIS 5.76',
         description: 'JARVIS AI ' + String(d.plan).toUpperCase() + ' PLAN',
-        order_id: d.orderId,
+        order_id: d.auto ? undefined : d.orderId,
+        subscription_id: d.auto ? d.subId : undefined,
         prefill: { email: d.gmail },
         notes: { gmail: d.gmail, plan: d.plan },
         handler: function (resp) { window.__pay = resp; showModal(d.gmail); },
